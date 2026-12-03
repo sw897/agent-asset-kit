@@ -2,6 +2,7 @@
 """Manage personal context and reusable skills across AI agents and devices."""
 
 import argparse
+from contextlib import nullcontext
 import difflib
 import json
 import os
@@ -21,6 +22,7 @@ from .assetlib import (ROOT, PRIMARY, LOCAL, Stop, atomic, cfg, collect, deploy,
                       rename_new, run, save, scan, sha, slug, tree_hash, write_tree,
                       file_modes, git_modes, read_native, portable_paths, validate_binding, cli_argv, cli_display,
                       owned_path, canonical_path, library_path, baseline, link_like, lookup_package)
+from . import maintenance
 from . import skill_audit
 from . import agent_adapters
 from . import skill_sources
@@ -190,6 +192,8 @@ def revision(args):
     if 'SKILL.md' not in original:
         raise Stop('SKILL.md is required')
     skill_audit.entry_fields(path / 'SKILL.md')
+    if getattr(args, 'expected_sha256', None) not in (None, tree_hash(original)):
+        raise Stop('package changed since the maintenance check; inspect and retry')
     files = dict(original)
     for names, mode in ((args.executable, 0o755), (args.not_executable, 0o644)):
         for name in names or []:
@@ -213,7 +217,7 @@ def revision(args):
         if mode != original[name][1]:
             (path / name).chmod(mode)
     releases_path = ROOT / 'skills/releases.json'
-    if releases['skills'] or releases_path.exists():
+    if releases != load(releases_path, {'version': 1, 'skills': {}}):
         save(releases_path, releases)
     save(ROOT / 'skills/manifest.json', manifest)
     return {'revised': args.skill_id, 'sha256': tree_hash(files)}
@@ -316,7 +320,7 @@ def workspace(args):
             'command': cli_display(path) + ' status'}
 
 
-def sync(args):
+def sync_preflight(args):
     if args.local_only and args.branch_only:
         raise Stop('--branch-only cannot be combined with --local-only')
     if not args.local_only and not cfg()['publication_enabled']:
@@ -335,15 +339,61 @@ def sync(args):
             raise Stop('unfinished Git operation; resolve it before publishing')
     if ROOT != PRIMARY:
         clean(PRIMARY)
+    return branch
+
+
+def export_staged_tree(tree, destination):
+    # Read tree blobs directly. Git checkout can rewrite bytes through attributes
+    # and filters, which would scan different content from the pending commit.
+    entries = git('ls-tree', '-r', '-z', tree).stdout.split('\0')
+    with subprocess.Popen(['git', 'cat-file', '--batch'], cwd=ROOT, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as reader:
+        try:
+            for entry in filter(None, entries):
+                meta, name = entry.split('\t', 1)
+                mode, kind, oid = meta.split()
+                if kind != 'blob' or mode not in ('100644', '100755'):
+                    raise Stop('staged assets must be regular files')
+                reader.stdin.write(oid.encode('ascii') + b'\n')
+                reader.stdin.flush()
+                info = reader.stdout.readline().split()
+                if len(info) != 3 or info[:2] != [oid.encode('ascii'), b'blob']:
+                    raise Stop('unable to read a staged Git blob')
+                remaining = int(info[2])
+                path = destination / relative(name)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open('xb') as out:
+                    while remaining:
+                        chunk = reader.stdout.read(min(remaining, 1024 * 1024))
+                        if not chunk:
+                            raise Stop('staged Git blob was truncated')
+                        out.write(chunk)
+                        remaining -= len(chunk)
+                if reader.stdout.read(1) != b'\n':
+                    raise Stop('staged Git blob was truncated')
+                path.chmod(int(mode[-3:], 8))
+            reader.stdin.close()
+            if reader.wait(timeout=60):
+                raise Stop('unable to export staged Git content')
+        except BaseException:
+            reader.kill()
+            raise
+
+
+def sync(args, paths=None):
+    branch = sync_preflight(args)
     if not args.local_only:
         private_remote()
+    if paths:
+        maintenance.scoped_changes(paths)
     manifest, _ = registry()
     # Keep only the staged path and mode lists after verifying package contents.
     modes = {mode: [] for mode in (0o644, 0o755)}
     for item in manifest['packages'].values():
         path, files = package(ROOT, item)
-        for name, (_, mode) in files.items():
-            modes[mode].append((path / name).relative_to(ROOT).as_posix())
+        if not paths or item['path'] in paths:
+            for name, (_, mode) in files.items():
+                modes[mode].append((path / name).relative_to(ROOT).as_posix())
     publish_names = list(filter(None, git('ls-files', '--cached', '--others', '--exclude-standard', '-z').stdout.split('\0')))
     portable_paths(publish_names)
     for name in publish_names:
@@ -351,20 +401,23 @@ def sync(args):
         if path.parts[0] not in PUBLISH_DIRS and name not in PUBLISH_FILES:
             raise Stop(f'unrecognized publish path: {name}')
         owned_path(name)
-    git('add', '--all', '--', '.')
+    git('--literal-pathspecs', 'add', '--all', '--', *(paths or ['.']))
     # Upstream .gitignore rules must not silently drop a package's required assets.
     required = modes[0o644] + modes[0o755]
     for offset in range(0, len(required), 100):
-        git('add', '--force', '--', *required[offset:offset + 100])
+        git('--literal-pathspecs', 'add', '--force', '--', *required[offset:offset + 100])
     # Git for Windows does not infer executable mode from chmod. Publish reviewed
     # logical modes so immutable revisions have the same identity on both systems.
     for mode, names in modes.items():
         for offset in range(0, len(names), 100):
-            git('update-index', '--chmod=' + ('+x' if mode == 0o755 else '-x'), '--', *names[offset:offset + 100])
+            git('--literal-pathspecs', 'update-index', '--chmod=' + ('+x' if mode == 0o755 else '-x'), '--', *names[offset:offset + 100])
     if git('diff', '--cached', '--quiet', check=False).returncode:
+        if paths:
+            maintenance.scoped_changes(paths, staged=True)
+        staged_tree = git('write-tree').stdout
         with tempfile.TemporaryDirectory(prefix='index-', dir=LOCAL) as tmp:
-            git('checkout-index', '--all', '--prefix', str(Path(tmp)) + os.sep)
             try:
+                export_staged_tree(staged_tree.strip(), Path(tmp))
                 scan(tmp)
             except (Stop, OSError, ValueError) as error:
                 raise Stop(f'{error}; staged changes retained. Inspect with git diff --cached '
@@ -374,7 +427,8 @@ def sync(args):
         for item in registry()[0]['packages'].values():
             package(ROOT, item)
         if (git('diff', '--quiet', check=False).returncode or
-                git('ls-files', '--others', '--exclude-standard', '-z').stdout):
+                git('ls-files', '--others', '--exclude-standard', '-z').stdout or
+                git('write-tree').stdout != staged_tree):
             raise Stop('files changed during scan; staged content retained for review')
         git('commit', '-m', f'{args.agent}: {args.message}')
     if getattr(args, 'branch_only', False):
@@ -694,8 +748,11 @@ def main(argv=None):
     p.add_argument('--gitleaks', help='scanner executable path; otherwise find gitleaks on PATH')
     p.add_argument('--github-repository', default='', help='optional private asset repository in OWNER/REPO form')
     p.add_argument('--agents', help='explicit comma-separated local Agent kinds; otherwise detect installed homes/CLIs')
-    for command in ('collect', 'refresh', 'status', 'catalog', 'tick'):
+    for command in ('collect', 'refresh', 'catalog', 'tick'):
         sub.add_parser(command)
+    p = sub.add_parser('status', help='show the library and pending operations')
+    p.add_argument('--changes', action='store_true', help='compare registered packages and managed native copies')
+    p.add_argument('--skill-id', help='show changes for one registered skill')
     for command in ('audit', 'doctor'):
         p = sub.add_parser(command)
         p.add_argument('--target', choices=['all', *agent_adapters.KINDS], default='all')
@@ -763,6 +820,10 @@ def main(argv=None):
     p.add_argument('--message', required=True)
     p.add_argument('--local-only', action='store_true')
     p.add_argument('--branch-only', action='store_true', help='publish an isolated assets/ or codex/ branch without merging main; requires publication authorization')
+    p.add_argument('--skill-id', help='audit and commit one registered skill on main; requires --local-only')
+    p.add_argument('--reviewed', action='store_true', help='confirm a reviewed single-skill sync')
+    p.add_argument('--index', action='store_true', help='also regenerate the skill index during a single-skill sync')
+    p.add_argument('--dry-run', action='store_true', help='preview the single-skill scope without writing')
     p = sub.add_parser('init-project')
     p.add_argument('project')
     p.add_argument('--template', choices=['base', 'software', 'research', 'documents'], default='base')
@@ -860,9 +921,12 @@ def main(argv=None):
         p.set_defaults(kind=None)
         p.add_argument('--reviewed', action='store_true')
     args = parser.parse_args(argv)
+    command = args.command_name
+    read_only = (command == 'status' or
+                 (command in ('save', 'sync') and args.dry_run) or
+                 (command == 'audit' and args.library_only and not args.output))
     try:
-        with locked():
-            command = args.command_name
+        with (nullcontext() if read_only else locked()):
             if command != 'status' and not (command == 'accept' and args.recover):
                 skill_acceptance.guard()
             if command in ('try', 'save', 'share'):
@@ -908,20 +972,17 @@ def main(argv=None):
                           'rollback': skill_trials.rollback, 'recover': skill_trials.recover,
                           'status': skill_trials.status}[args.action](args)
             elif command == 'status':
-                configuration = load(LOCAL / 'config.json', {})
-                git_initialized = (PRIMARY / '.git').exists()
-                result = {'workspace': str(ROOT), 'primary': str(PRIMARY),
-                          'configured': bool(configuration), 'git_initialized': git_initialized,
-                          'enabled_agents': [row['id'] for row in agent_adapters.configured(configuration)],
-                          'publication_enabled': configuration.get('publication_enabled', False),
-                          'git': git('status', '--short', '--branch').stdout if git_initialized else '',
-                          'next': None if configuration else cli_display(ROOT) + ' configure --agents AGENT',
-                          'pending_candidates': len(load(LOCAL / 'last-collection.json', {}).get('candidates', [])),
-                          'pending_acceptances': skill_acceptance.pending(),
-                          'last_tick': load(LOCAL / 'last-tick.json', {})}
+                result = maintenance.status(args)
+            elif command == 'sync':
+                if args.skill_id is not None:
+                    result = maintenance.sync_skill(args)
+                elif args.reviewed or args.index or args.dry_run:
+                    raise Stop('--reviewed, --index and --dry-run require --skill-id for sync')
+                else:
+                    result = sync(args)
             else:
                 result = {'accept': accept, 'register': register, 'revision': revision,
-                          'enable': enable, 'workspace': workspace, 'note': note, 'sync': sync,
+                          'enable': enable, 'workspace': workspace, 'note': note,
                           'attach': attach, 'init-project': init_project,
                           'apply-project': apply_project, 'scheduler': scheduler, 'recheck': recheck}[command](args)
         print(json.dumps(result, ensure_ascii=False, indent=2))

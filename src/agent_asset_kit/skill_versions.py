@@ -60,7 +60,7 @@ def snapshot(ref, ident, root=ROOT):
     return dict(record, file_modes=file_modes(files)), files, commit
 
 
-def effective(ident, record, root=PRIMARY):
+def stable_selection(ident, record, root=PRIMARY):
     from .skill_sources import known_source, source_key
     origin = known_source(record, root)
     identity = source_key(origin)
@@ -70,20 +70,25 @@ def effective(ident, record, root=PRIMARY):
                  (e.get('source_scope') == 'repository-and-name' and e.get('name') == record['name'] and
                   e.get('repository', '').removesuffix('.git').lower() == origin.get('url', '').removesuffix('.git').lower())]
     if decisions and decisions[-1]['decision'] == 'retired':
+        return False, None
+    release = load(root / 'skills/releases.json', {}).get('skills', {}).get(ident) or {}
+    stable = release.get('stable')
+    return bool(stable or record.get('lifecycle') != 'reviewed'), stable
+
+
+def effective(ident, record, root=PRIMARY):
+    available, stable = stable_selection(ident, record, root)
+    if not available:
         return None, None, None
-    release = load(root / 'skills/releases.json', {}).get('skills', {}).get(ident)
-    if release and release.get('stable'):
+    if stable:
         if not (root / '.git').exists():
             raise Stop('this stable release refers to a Git commit; use a clone with the library history')
-        stable = release['stable']
         selected, files, commit = snapshot(stable['commit'], ident, root)
         if selected['sha256'] != stable['sha256']:
             raise Stop('stable release hash differs from its immutable revision')
         # Bindings are catalog policy; executable requirements belong to the
         # selected version, not a newer revision still awaiting trial.
         return dict(selected, bindings=record['bindings']), files, commit
-    if record.get('lifecycle') == 'reviewed':
-        return None, None, None
     _, files = package(root, record)
     return record, files, git_head(root)
 

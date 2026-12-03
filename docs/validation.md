@@ -24,6 +24,7 @@ git diff --check
 | `transactions.py` | 入库和分发恢复、候选发布中断、扫描拒绝及同步前置检查 | 全部；操作系统文件大小限额项限 POSIX |
 | `workflows.py` | 外部来源、工作区、双端变化、有限试用、正式采用、恢复和跨库同步 | 全部 |
 | `skill_dependencies.py` | MCP 静态声明、索引、回流和跨库保留；不调用连接管理程序 | 全部 |
+| `maintenance.py` | 只读变更汇总、单技能同步、已部署副本回流和冲突、缺失、未审阅、凭据及中断保护 | 全部 |
 | `run.py` | 完整副本、二进制 / CRLF、执行意图、原生改动、部署及共享内容边界 | 非 Windows |
 | `skill_catalog.py` | 分类、技能依赖、索引、别名、本机运行依赖和合成原生目录协议 | 非 Windows |
 

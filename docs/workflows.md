@@ -16,9 +16,36 @@
 
 尚未建库时命令会提示先运行 `aak init`，不再由 `try` 隐式创建 `~/.agent-asset-kit`。旧位置的有效 AAK 库仍可通过 `--root` 或在库内使用；工具不自动搬迁，也不接管已有普通目录。
 
+## 单技能日常维护
+
+先用 `aak status --changes` 查看库内哈希与已登记的本机副本。`NATIVE_EDIT` 表示有可核对基线的单边原生改动。`UPDATE_PENDING` 表示原生副本还在原基线，可预览分发新版本。`UNKNOWN`、`CONFLICT`、`MISSING` 或 `TRIAL` 对应现场核对、候选合并或试用处理。状态命令只读文件和本机收据，工作区中的原生对照来自主库。
+
+如果改动发生在正式部署的独立副本，使用其安装目录名或相对绑定路径预览，然后确认已审阅的内容。多个来源由 `--from` 与 `--instance` 选择。
+
+```sh
+aak save NAME --from codex --dry-run
+aak save NAME --from codex --reviewed --expect-sha256 SHA256
+```
+
+回流需要收据证明相同的资产、实例和物理位置，通过完整包校验和 Gitleaks 后才入库。新版部署记录物理目标，旧版本实际写入的副本可用完成的同路径部署收据核实。第三方回流保留原来的来源与许可，来源元数据或许可文件改动需走候选流程。回流不改客户端，也不提交 Git。
+
+如果在主库编辑一个已登记自定义包，或刚完成单技能 `save`，审阅 diff 后用单技能同步完成本地提交。加 `--index` 时重建生成的技能索引，省略时沿用现有索引。预览可以检查路径范围和内容哈希。
+
+```sh
+aak sync --local-only --skill-id SKILL_ID --index --agent codex --message "Update skill" --dry-run
+aak sync --local-only --skill-id SKILL_ID --index --agent codex --message "Update skill" --reviewed
+```
+
+主库 `main` 必须有已提交的基线与空的暂存区。同步会拒绝无关改动、手工编辑过的待生成索引、独立试用或正式版本元数据和待处理收据。审计失败保留库内编辑和修订登记，可修正后重试。同步成功后根据需要为同一技能生成和应用冻结分发计划。
+
+```sh
+aak deploy --skill-id SKILL_ID
+aak deploy --skill-id SKILL_ID --apply --plan PLAN_ID
+```
+
 ## 原生改动进入候选
 
-单技能日常操作可直接在主库使用 `try`、`save`、`share`。这三条命令不支持独立工作区，且 `save` 只处理留有快捷操作收据的副本。下面的候选流程用于批量回流、已有原生技能和需要单独审阅的变更。
+`try`、`save`、`share` 在主库执行。使用独立工作区审阅批量回流、未知来源、双端修改、分类和绑定变化、上游更新以及需要有限试用或单独采用的版本。
 
 运行 `aak collect` 将新建或修改的完整 Skill 包快照保存到 `.local/candidates/`。它排除内置资源及运行环境，保留可执行文件意图，不复制认证或原生数据库。采集不会改写原生副本。已有候选通过完整性校验后可复用，残缺或内容有差异的候选目录会保留供核对。
 

@@ -67,20 +67,42 @@ aak sync --agent codex --message "Initialize home repo" --local-only
 使用默认 Home Repo 时，单个技能的试用、保存和分享可直接在当前项目中执行；这三条命令只使用主库，不在 aak 的独立审阅工作区执行：
 
 - `aak try 来源 --to codex`：给指定 Agent 试用。来源可以是含 `SKILL.md` 的目录、GitHub 或 skills.sh 链接；有多个技能时用 `--skill 名称` 选择。
-- `aak save 技能名`：把实际使用的副本及其中的修改收进库。多个来源时用 `--from codex` 指定，`--dry-run` 可先看变化。
+- `aak save 技能名` 保存通过 `try` 或 `share` 使用的副本。正式部署的副本可通过本机基线预览，再用 `--reviewed` 收回一次已审修改。
 - `aak share 技能名 --to claude`：把库内版本复制给另一个已接入的 Agent。之后在 Claude 改好，可用 `aak save 技能名 --from claude` 收回。
 
 各 Agent 使用完整独立副本。用户只要求试用时，只执行试用；需要保存或分享时再做对应操作。做完项目任务后，把验证过的可复用方法整理进相关技能。
 
-`try`、`share` 会直接写入选定客户端，`save` 会更新库内资产；三者都不自动提交 Git。`save --dry-run` 可预览修改。已存在但没有 `try` / `share` 收据的原生技能，使用下面的候选采集流程。分享给其他客户端前先用 `aak agent list` 核对目标，按需显式启用或登记本机实例。
+`try` 和 `share` 会直接写入选定客户端。`save` 通过可恢复事务更新库内资产。三者均无 Git 提交。分享给其他客户端前先用 `aak agent list` 核对目标，按需显式启用或登记本机实例。
 
 Antigravity 实例用 `aak agent add --kind antigravity --reviewed` 登记。默认技能目录为 `~/.gemini/config/skills`。在应用的 **Customizations → Installed** 核对原生发现。 [官方发现说明](https://antigravity.google/docs/customization-discovery/)
 
 ## 维护 Home Repo
 
-单个技能用 `save` 保存后，用 `aak sync --agent codex --message "Save skill" --local-only` 提交到 Git。主目录有尚未提交的改动时，先审阅并提交，再刷新或创建工作区。
+### 单技能日常维护
 
-批量回流或直接编辑库内资产时，先在主目录采集原生修改、拉取更新，再建立独立工作区：
+用 `aak status --changes` 查看哪些包需要更新哈希、哪些绑定有本机修改、冲突或副本缺失。可加 `--skill-id SKILL_ID` 聚焦一个技能。该命令只读取文件和收据，不启动客户端或解释器。技能 ID 可从 `aak catalog` 查询。
+
+如果是已部署副本上的小改动，按实际安装路径和来源预览，审阅完整文件改动后回流。多个本机实例可加 `--instance` 精确选择。预览返回的 `sha256` 可用来锁定审阅内容。
+
+```sh
+aak save NAME --from codex --dry-run
+aak save NAME --from codex --reviewed --expect-sha256 SHA256
+```
+
+回流要求所选绑定有可信的本机部署基线并能够确认共同版本。库与客户端同时改动、路径不再匹配、缺失副本或未完成收据都要先处理。没有可信基线、上游来源或许可发生变化、需要保留独立正式版本时，使用下面的候选审阅流程。
+
+直接在主库修改一个已登记的自定义包，或完成单技能 `save` 后，可用下面的命令同步。需要刷新 `skills/README.md` 时加 `--index`。先以 `--dry-run` 查看路径与哈希，审核 diff 后加 `--reviewed` 执行。
+
+```sh
+aak sync --local-only --skill-id SKILL_ID --index --agent codex --message "Update skill" --dry-run
+aak sync --local-only --skill-id SKILL_ID --index --agent codex --message "Update skill" --reviewed
+```
+
+此流程要求主库 `main` 已有基线提交，暂存区为空，工作树没有所选技能和请求生成文件以外的改动。它在需要时更新自定义包哈希，执行库内静态审计，扫描暂存内容并提交到本地。静态审计失败会保留库内编辑，修正后可重试。版本采用、元数据变更、多个技能或其他资产用下面的工作区流程。
+
+### 批量回流与独立审阅
+
+批量回流、有未知来源的副本或需要独立审阅时，先在主目录采集原生修改、拉取更新，再建立独立工作区。主目录有尚未提交的改动时，先审阅并处理。
 
 ```sh
 aak collect
@@ -98,14 +120,18 @@ aak workspace --agent codex
 aak sync --agent codex --message "Update home repo" --local-only
 ```
 
-`sync --local-only` 会提交当前工作区并普通合并回主库，保留工作分支；它会暂存全部允许发布的改动，先审阅 diff 和暂存区。需要批量更新客户端副本时，回到干净、已提交的主库 `main` 预览并应用分发计划：
+不带 `--skill-id` 的 `sync --local-only` 会暂存全部允许发布的改动。它提交当前工作区并普通合并回主库，保留工作分支。先审阅 diff 和暂存区。
+
+### 分发已提交版本
+
+回到干净、已提交的主库 `main`。单技能分发使用同一组筛选生成和应用冻结计划。
 
 ```sh
-aak deploy
-aak deploy --apply --plan 计划ID
+aak deploy --skill-id SKILL_ID
+aak deploy --skill-id SKILL_ID --apply --plan PLAN_ID
 ```
 
-检查返回的 `plan_id`、技能、目标和 `skipped`。只分发选定技能时，两条命令都加相同的 `--skill-id ID`，目标和实例筛选也保持一致。遇到双端修改或缺失副本时保留现场，不按时间戳覆盖，不传播删除。
+检查返回的 `plan_id`、技能、目标和 `skipped`。需要批量分发时可省略 `--skill-id`。预览与应用的目标、实例和其他选项保持一致。遇到双端修改或缺失副本时保留现场，不按时间戳覆盖或传播删除。
 
 分发中断后，保留收据和备份，把目标恢复到已知的部署前或部署后状态。首次分发的目标可恢复为空。运行 `aak recheck DEPLOYMENT_ID --reviewed` 核对副本并校正本机基线。
 

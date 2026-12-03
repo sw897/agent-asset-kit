@@ -81,18 +81,20 @@ aak sync --agent codex --message "Initialize home repo" --local-only
 使用默认 Home Repo 时，下面的命令可以直接在当前项目中执行；这三条命令使用主库，不在 aak 的独立审阅工作区中执行：
 
 - `aak try 来源 --to codex`：给指定 Agent 试用。来源可以是含 `SKILL.md` 的目录、GitHub 或 skills.sh 链接；有多个技能时用 `--skill 名称` 选择。
-- `aak save 技能名`：把实际使用的副本和修改收进库。多个来源时用 `--from codex` 指定，`--dry-run` 可先看变化。
+- `aak save 技能名` 保存经 `try` 或 `share` 使用的副本。已有部署基线的副本可用 `aak save 技能名 --from codex --dry-run` 预览，再加 `--reviewed` 保存。
 - `aak share 技能名 --to claude`：把保存的版本复制给另一个已接入的 Agent。之后的改进也可以通过 `save` 收回。
 
 各 Agent 使用完整独立副本。只要求试用时，只执行试用；需要保存或分享时再做对应操作。遇到双端修改或缺失副本时保留现场，不自动覆盖或传播删除。回流采集会核对已有候选的完整性，保留异常候选供审阅。
 
 `try` 和 `share` 会直接写入选定客户端，`save` 会更新库内文件和登记，三者都不自动提交 Git。分享前用 `aak agent list` 核对目标是否启用；多个实例与自定义路径见[客户端适配](docs/adapters.md)。
 
-审阅改动后，用 aak 创建本地提交：
+`aak status --changes` 汇总库内未登记的包改动、本机已登记副本的漂移和待处理收据。审阅库内单个自定义技能的小改动后，可在主库运行下面的单技能同步命令。
 
 ```sh
-aak sync --agent codex --message "Update home repo" --local-only
+aak sync --local-only --skill-id SKILL_ID --index --agent codex --message "Update skill" --reviewed
 ```
+
+以 `--dry-run` 预览同步范围，需要更新索引时保留 `--index`。该命令更新所选技能的登记、做库内静态审计并扫描暂存内容，再创建本地提交。已通过 `save` 写回的单技能改动也可使用。分发时用 `aak deploy --skill-id SKILL_ID` 取得计划，再带相同筛选和 `--apply --plan PLAN_ID` 应用。多项资产的维护见[进阶工作流](docs/workflows.md)。
 
 个人库可以只在本地使用。跨设备时，可将它放到自己的 GitHub 私有仓库，同步后在各设备分发所需技能。远端配置和推送授权见[GitHub 私有库同步](docs/workflows.md#可选-github-私有资产库)。
 

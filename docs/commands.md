@@ -29,7 +29,7 @@
 | `agent enable/disable --name INSTANCE --reviewed` | 修改本机启用状态，不删除客户端副本 |
 | `agent bundled --instance INSTANCE` | 查看所选 Hermes 实例的内置技能目录名 |
 | `attach` / `attach --apply` | 预览 / 备份并写入客户端全局指令中的库入口 |
-| `status` | 查看实际库路径、配置、Git 状态和待处理入库收据 |
+| `status [--changes] [--skill-id SKILL_ID]` | 只读查看库路径、配置、Git 状态和待处理入库收据。`--changes` 或 `--skill-id` 额外报告未登记的包改动、已登记副本漂移和待处理部署收据 |
 | `catalog` | 查看已登记的包清单；技能 ID 来自 `packages` 的键 |
 
 配置和多个实例的示例见[客户端适配](adapters.md)。
@@ -39,10 +39,10 @@
 | 命令 | 作用与写入范围 |
 | --- | --- |
 | `try SOURCE --to codex` | 直接向选定客户端写入独立试用副本，并保存本机收据；不自动入库 |
-| `save NAME [--from codex] [--dry-run]` | 将 `try` / `share` 留有收据的副本保存回主库；预览只列变化，不入库 |
+| `save NAME [--from codex] [--instance INSTANCE] [--dry-run] [--reviewed] [--expect-sha256 SHA256]` | 按安装路径名保存试用、分享或已部署副本的完整改动。部署回流需 `--reviewed`。预览返回内容哈希，可用 `--expect-sha256` 核对 |
 | `share NAME --to claude` | 将库内有效版本直接复制到一个客户端，并登记目标绑定 |
 
-这三条命令不会自动创建 Git 提交。`try` 和 `share` 本身就是写入操作，不需要另加 `--apply`；应先审阅来源和目标。已有原生技能未留有这些命令的收据时，使用 `collect` 的候选审阅流程。完整目录有冲突、目标缺失或被其他试用占用时会停止，详见[故障处理](troubleshooting.md)。
+三条命令均无 Git 提交。`try` 和 `share` 会直接写入选定客户端，先审阅来源与目标。`save --dry-run` 只读取文件和本机状态。实际 `save` 扫描完整包，通过可恢复事务更新库内文件、登记和本机状态。部署来源要求绑定、路径和基线可核对，库中版本与基线一致时可收回单边编辑。未知来源、双端改动、缺失副本、活动版本试用或未完成的入库与部署收据会阻止回流。源或许可有变更时走候选审阅。见[进阶工作流](workflows.md#单技能日常维护)。
 
 ## 候选、登记与版本
 
@@ -71,12 +71,15 @@
 | `workspace --agent codex` | 从主库 `main` 创建 `assets/` 分支和独立工作区；输出路径供后续选择 |
 | `refresh` | 要求主库干净，拉取并快进合并配置的 GitHub 私有库；无远端时返回未刷新 |
 | `sync --agent codex --message "MESSAGE" --local-only` | 提交当前库或工作区的允许路径；工作区内容普通合并回主库，不访问远端 |
+| `sync --local-only --skill-id SKILL_ID --agent codex --message "MESSAGE" --reviewed [--index]` | 单技能修订、库内审计和本地提交。`--index` 额外重建 `skills/README.md`。用 `--dry-run` 预览计划暂存路径、哈希和索引是否待更新 |
 | `sync --agent codex --message "MESSAGE"` | 检查发布授权和私有远端，提交、合并并推送 `main` |
 | `sync ... --branch-only` | 仅推送已授权的隔离 `assets/` 或 `codex/` 分支，不合并 `main`；不能与 `--local-only` 混用 |
 | `deploy` / `deploy --apply --plan PLAN_ID` | 生成冻结计划 / 核对同一计划后批量分发；默认按全部有效技能和本机启用绑定生成计划 |
 | `recheck DEPLOYMENT_ID --reviewed` | 核对中断部署的实际副本，按已知前后状态更新本机基线并关闭收据 |
 
-`sync` 会暂存当前工作区全部允许发布的改动，并强制纳入技能包的必需文件，不是单文件提交命令。已有暂存内容时会停止。扫描拒绝时会保留暂存内容，可用 `git diff --cached` 审阅并按原提交意图处理后重试。普通合并保留工作分支和冲突现场。
+普通 `sync` 会暂存当前工作区全部允许发布的改动。单技能同步要求已提交的主库 `main`，只允许所选技能包的改动、该包的修订登记和请求生成的索引。未登记的包哈希只为自定义技能更新。分类、来源、依赖、绑定、版本采用及其他文件的改动应另行审阅。`--dry-run` 不扫描、审计或写入。实际操作先做库内静态审计，再复用本地同步和暂存扫描。分发仍需单独预览和应用。
+
+所有同步模式都会纳入范围内技能包的必需文件。已有暂存内容时停止。库内审计失败时保留编辑和已更新的登记，暂存区保持原样。扫描拒绝会保留暂存内容，用 `git diff --cached` 审阅并按原提交意图处理后重试。普通合并保留工作分支和冲突现场。
 
 `deploy` 与 `trial start` 的来源是主库。实际批量部署要求主库 `main` 干净且已提交；预览与应用的技能、目标、实例和选项应一致。单技能分享可在首次提交前使用 `share`，不需要先批量部署。
 
@@ -100,4 +103,4 @@
 
 正常操作通常输出 JSON；`guide`、版本及帮助输出正文。退出码 `2` 表示参数错误、停止条件、`BLOCKED` / `UNVERIFIED` 或非空阻塞项。退出码 `0` 仍需结合结果判断，例如 `audit` 的 `PENDING` 表示尚待安装或更新，`inspect` 的 `SELECTION_REQUIRED` 表示需要选定技能，不表示已部署。
 
-报告中未检查的范围不会因命令成功而自动通过。常见状态和下一步见[故障处理](troubleshooting.md)。
+`status --changes` 成功读取时返回 `0`，即使报告里有 `REVISION_REQUIRED`、`NATIVE_EDIT`、`CONFLICT`、`UNKNOWN`、`MISSING` 或待处理收据。`save` 和单技能 `sync` 命中停止条件时返回 `2`。`--dry-run` 返回 `0` 表示预览完成。常见状态和下一步见[故障处理](troubleshooting.md)。

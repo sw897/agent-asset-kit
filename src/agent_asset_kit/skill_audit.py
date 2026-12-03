@@ -19,7 +19,7 @@ from urllib.parse import unquote
 
 from .assetlib import (ROOT, LOCAL, Stop, atomic, cfg, files_in, inventory, key,
                       load, native_path, package, registry, relative, save, tree_hash, read_native, ACTIVE_TRIAL_STATES,
-                      git, portable_paths, canonical_path)
+                      git, portable_paths, canonical_path, owned_path)
 from . import agent_adapters
 from . import skill_dependencies
 from .skill_versions import effective
@@ -644,6 +644,14 @@ def index(args):
     manifest, _ = registry()
     if any(i['severity'] == 'error' for i in contracts(manifest)):
         raise Stop('catalog contracts have errors; run audit and reconcile first')
+    path = owned_path('skills/README.md')
+    content = index_content(manifest)
+    if not path.exists() or path.read_bytes() != content:
+        atomic(path, content, 0o644)
+    return {'indexed': len(manifest['packages']), 'path': str(path)}
+
+
+def index_content(manifest):
     categories = load(ROOT / 'skills/categories.json', {})
     lines = ['# 个人服务技能索引', '',
              '本库维护个人背景、服务环境与操作能力。按任务选择入口和参考；具体主机、路径与领域背景保留在所属包中。',
@@ -683,9 +691,7 @@ def index(args):
         lines.extend(['## 历史调用名称', '', '| 历史名称 | 现维护入口 |', '| --- | --- |'])
         lines.extend('| ' + old + ' | ' + new + ' |' for old, new in sorted(aliases))
         lines.extend(['', '历史名称只用于 resolve 定位；不恢复已合并的旧包。', ''])
-    path = ROOT / 'skills/README.md'
-    atomic(path, ('\n'.join(lines)).encode(), 0o644)
-    return {'indexed': len(manifest['packages']), 'path': str(path)}
+    return ('\n'.join(lines)).encode()
 
 
 def resolve(args):

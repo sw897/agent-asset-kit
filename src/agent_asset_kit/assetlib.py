@@ -27,6 +27,7 @@ LOCAL = PRIMARY / '.local'
 TRANSIENT = {'.git', '.gitattributes', '.lfsconfig', '.venv', 'venv', 'node_modules', '__pycache__', '.DS_Store', '.pytest_cache'}
 DENIED = {'.env', '.env.local', 'auth.json', 'credentials.json', 'id_rsa', 'id_ed25519'}
 ACTIVE_TRIAL_STATES = {'preparing', 'active', 'passed', 'failed', 'rolling_back', 'interrupted'}
+PENDING_DEPLOYMENT_STATES = {'PREPARING', 'SWITCHING', 'INTERRUPTED'}
 
 
 class Stop(Exception):
@@ -330,9 +331,12 @@ def read_native(config, binding, record=None, state=None, path=None):
     return files_in(path.resolve(), modes)
 
 
-def baseline(ident, record, commit=None, files=None):
-    return {'skill_id': ident, 'sha256': record['sha256'], 'commit': commit,
-            'path': record['path'], 'file_modes': file_modes(files) if files else record.get('file_modes', {})}
+def baseline(ident, record, commit=None, files=None, *, target=None):
+    result = {'skill_id': ident, 'sha256': record['sha256'], 'commit': commit,
+              'path': record['path'], 'file_modes': file_modes(files) if files else record.get('file_modes', {})}
+    if target is not None:
+        result['target'] = str(target)
+    return result
 
 
 def tree_hash(files):
@@ -344,10 +348,14 @@ def write_tree(folder, files):
         atomic(folder / relative(name), data, mode)
 
 
-def package(root, record):
+def read_package(root, record):
     path = canonical_path(root, record)
     modes = record.get('file_modes') or git_modes(root, record['path']) or git_modes(ROOT, record['path'])
-    files = files_in(path, modes)
+    return path, files_in(path, modes)
+
+
+def package(root, record):
+    path, files = read_package(root, record)
     if 'SKILL.md' not in files or tree_hash(files) != record['sha256']:
         raise Stop(f'package differs from manifest: {record["name"]}; record a reviewed revision first')
     return path, files
@@ -624,6 +632,21 @@ def restore_deployment_backup(target, change, journal, journal_path):
     save(journal_path, journal)
 
 
+def deployment_receipts():
+    directory = library_path(LOCAL / 'deployments')
+    return {path.stem: load(path) for path in sorted(directory.glob('*.json'))}
+
+
+def pending_deployments(receipts):
+    return [{'id': ident, 'state': journal['state']} for ident, journal in receipts.items()
+            if journal['state'] in PENDING_DEPLOYMENT_STATES]
+
+
+def guard_deployments(receipts=None):
+    for receipt in pending_deployments(deployment_receipts() if receipts is None else receipts):
+        raise Stop(f'unfinished deployment {receipt["id"]}; recheck before continuing')
+
+
 def deploy(apply=False, restore_missing=False, preserve_runtime=False, skill_ids=None,
            targets=None, instances=None, overrides=None, bindings_override=None,
            operation='stable', plan_id=None, journal_id=None):
@@ -645,9 +668,7 @@ def deploy(apply=False, restore_missing=False, preserve_runtime=False, skill_ids
                                            if ident in selected})
     state = load(LOCAL / 'baselines.json', {})
     approvals = load(LOCAL / 'accepted-copies.json', {})
-    for journal_path in (LOCAL / 'deployments').glob('*.json'):
-        if load(journal_path)['state'] in ('PREPARING', 'SWITCHING', 'INTERRUPTED'):
-            raise Stop(f'unfinished deployment {journal_path.stem}; recheck before a new deployment')
+    guard_deployments()
     actions, plans, skipped, seen, locations = [], [], [], {}, {}
     selections = []
     quick_trials = pending_quick_trials()
@@ -737,7 +758,8 @@ def deploy(apply=False, restore_missing=False, preserve_runtime=False, skill_ids
                     raise Stop(f'native copy missing: {key(binding)}; removal does not delete the asset')
                 if local_hash == record['sha256'] and not linked:
                     if apply:
-                        state[key(binding)] = baseline(ident, record, commit, files)
+                        state[key(binding)] = baseline(ident, record, commit, files,
+                                                       target=target.resolve() if operation == 'stable' else None)
                     continue
                 runtime = [name for name in ('.venv', 'venv', 'node_modules') if (target / name).is_dir()]
                 if apply and runtime and not preserve_runtime:
@@ -800,7 +822,9 @@ def deploy(apply=False, restore_missing=False, preserve_runtime=False, skill_ids
                 raise Stop(f'native copy changed during preparation: {key(binding)}')
             backup = root.parent / '.agent-asset-kit-backups' / journal['id'] / binding['instance'] / binding['path']
             backup.parent.mkdir(parents=True, exist_ok=True)
-            after = baseline(ident, record, plan['commit'], files)
+            physical = target.parent.resolve() / target.name
+            after = baseline(ident, record, plan['commit'], files,
+                             target=physical if operation == 'stable' else None)
             change = {'target': str(target), 'backup': str(backup) if observed is not None else None,
                       'staging': str(stage), 'state': 'PREPARED',
                       'before_sha256': observed, 'after_sha256': record['sha256'], 'after_baseline': after,

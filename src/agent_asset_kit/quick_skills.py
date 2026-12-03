@@ -7,12 +7,12 @@ import shlex
 import tempfile
 import uuid
 
-from . import agent_adapters, skill_sources
+from . import agent_adapters, skill_sources, skill_versions
 from .skill_audit import entry_fields
 from .assetlib import (ACTIVE_TRIAL_STATES, LOCAL, PRIMARY, ROOT, Stop, baseline, cfg, deploy,
-                       file_modes, files_in, key, library_path, link_like, load, native_path,
-                       package, portable_paths, registry, rename_new, save, scan, sha, slug,
-                       tree_hash, using_config, write_tree)
+                       deployment_receipts, file_modes, files_in, guard_deployments, key, library_path,
+                       link_like, load, native_path, package, portable_paths, registry, rename_new,
+                       save, scan, sha, slug, tree_hash, using_config, write_tree)
 
 
 def commands(sub):
@@ -22,7 +22,7 @@ def commands(sub):
     p.add_argument('--ref', help='select a Git revision')
     p.add_argument('--to', dest='target', choices=agent_adapters.KINDS, required=True)
     p.add_argument('--instance', help='select a locally configured Agent instance')
-    for command, option, help_text in [('save', '--from', 'save the trial copy and its edits in your library'),
+    for command, option, help_text in [('save', '--from', 'save changes from a tried, shared or deployed copy'),
                                        ('share', '--to', 'copy a saved skill to one more Agent')]:
         p = sub.add_parser(command, help=help_text)
         p.add_argument('name')
@@ -30,13 +30,15 @@ def commands(sub):
                        help='source Agent (inferred for a single copy)' if command == 'save' else 'destination Agent')
         p.add_argument('--instance')
         if command == 'save':
-            p.add_argument('--dry-run', action='store_true', help='show changes since installation')
+            p.add_argument('--dry-run', action='store_true', help='preview changes without writing')
+            p.add_argument('--reviewed', action='store_true', help='confirm reviewed edits from a deployed copy')
+            p.add_argument('--expect-sha256', help='stop if the source differs from this preview digest')
 
 
 def destination(args, name):
     config = cfg()
     portable_paths([name])
-    if args.command_name != 'share' and Path(name).name != name:
+    if args.command_name == 'try' and Path(name).name != name:
         raise Stop('select a skill by its installed directory name')
     logical = {'agent': args.target, 'path': name}
     if args.instance:
@@ -176,14 +178,129 @@ def install(args):
     return {'installed': name, 'target': str(target), 'library': str(ROOT), 'next': next_step}
 
 
-def adopt(args):
+def deployment_matches(binding, target, base, receipts):
+    physical = str(target.resolve())
+    if base.get('target'):
+        return base['target'] == physical
+    # Older baselines did not store the destination. A completed switch proves
+    # the legacy binding only at its original, non-aliased path.
+    if str(target) != physical:
+        return False
+    return any(journal['state'] == 'COMPLETE' and
+               any(change['target'] == physical and change.get('skill_id') == base.get('skill_id') and
+                   change.get('after_sha256') == base.get('sha256') and change.get('commit') == base.get('commit') and
+                   binding in change.get('bindings', []) for change in journal['changes'])
+               for journal in receipts.values())
+
+
+def changed_files(original, current):
+    return sorted(name for name in original.keys() | current.keys() if original.get(name) != current.get(name))
+
+
+def check_save_digest(args, digest):
+    if args.expect_sha256 and args.expect_sha256 != digest:
+        raise Stop('native copy differs from the reviewed digest; inspect a fresh save preview')
+
+
+def check_decision(owner, previous):
+    decisions, _ = skill_sources.prior_decisions(skill_sources.known_source(previous), previous['name'])
+    applicable = [d for d in load(ROOT / 'skills/decisions.json', {}).get('entries', [])
+                  if d.get('skill_id') == owner or d in decisions]
+    if applicable and applicable[-1].get('decision') in ('retired', 'reject'):
+        raise Stop('this skill was retired or rejected; review its catalog decision first')
+
+
+def accept_native(target, files, item):
     from .assets import accept
+
+    cid = item['id'] = uuid.uuid4().hex
+    folder = library_path(LOCAL / 'candidates' / cid)
+    physical = target.resolve()
+    with tempfile.TemporaryDirectory(dir=LOCAL) as tmp:
+        stage = Path(tmp) / 'candidate'
+        write_tree(stage / 'package', files)
+        agent_adapters.validate(item['bindings'][0]['agent'], stage / 'package')
+        scan(stage / 'package')
+        save(stage / 'candidate.json', item)
+        folder.parent.mkdir(exist_ok=True)
+        rename_new(stage, folder)
+    if item.get('candidate_type') == 'external':
+        skill_sources.evaluate(argparse.Namespace(candidate=cid, decision='adopt', reason='Explicit aak save',
+            use_case='Keep this native skill', agent='user', reviewed=True, reconsider=False))
+    if link_like(target) or target.resolve() != physical or tree_hash(files_in(target, file_modes(files))) != item['sha256']:
+        raise Stop('native copy changed during capture; inspect and retry save')
+    result = accept(argparse.Namespace(candidate=cid, reviewed=True, name=item['name'], kind=None, agent='user'))
+    owner = result['skill_id']
+    save(LOCAL / 'saved-versions' / owner / (item['sha256'] + '.json'), {'candidate': cid})
+    return owner, registry()[0]['packages'][owner], result['acceptance_id']
+
+
+def adopt_deployed(args, binding, target, owner, previous, base, state):
+    if not target.is_dir() or not (target / 'SKILL.md').is_file():
+        raise Stop('deployed native copy is missing or incomplete; existing versions retained')
+    check_decision(owner, previous)
+    _, original = package(ROOT, previous)
+    available, stable = skill_versions.stable_selection(owner, previous)
+    if not available or previous.get('lifecycle') == 'reviewed' or (stable and stable['sha256'] != previous['sha256']):
+        raise Stop('this skill has a separate trial or release; use the candidate review workflow')
+    if stable:
+        skill_versions.effective(owner, previous)
+    physical = target.resolve()
+    files = files_in(target, base.get('file_modes') or previous.get('file_modes'))
+    digest = tree_hash(files)
+    if 'SKILL.md' not in files:
+        raise Stop('deployed native copy is missing SKILL.md')
+    check_save_digest(args, digest)
+    if base['sha256'] != previous['sha256'] and digest != previous['sha256']:
+        if digest == base['sha256']:
+            raise Stop('library has a newer revision; preview deployment of the registered version')
+        raise Stop('library and native copy both changed; collect and reconcile the two versions')
+    license_name = previous.get('license_file')
+    if previous['origin']['kind'] == 'third-party' and (
+            not license_name or license_name not in original or files.get(license_name) != original[license_name] or
+            files.get('UPSTREAM.json') != original.get('UPSTREAM.json')):
+        raise Stop('upstream metadata or license changed or is missing; use the candidate review workflow')
+    result = {'skill': args.name, 'skill_id': owner, 'source': 'deployment', 'target': str(target),
+              'base_sha256': base['sha256'], 'sha256': digest, 'changed_from_library': changed_files(original, files),
+              'library': str(ROOT)}
+    if args.dry_run:
+        return result
+    if not args.reviewed:
+        raise Stop('review the deployed copy with save --dry-run, then pass --reviewed')
+    if digest != previous['sha256']:
+        item = {'source': str(target), 'name': previous['name'], 'sha256': digest,
+                'file_modes': file_modes(files), 'bindings': [binding], 'origin': previous['origin'],
+                'base': {key(binding): base['sha256']}, 'base_versions': {key(binding): base},
+                'skill_id': owner, 'license_file': license_name}
+        _, previous, result['acceptance_id'] = accept_native(target, files, item)
+    if base['sha256'] != digest:
+        # A retry after acceptance may already match the canonical package.
+        # Finish recording the known shared bytes without accepting them again.
+        if link_like(target) or target.resolve() != physical or tree_hash(files_in(target, file_modes(files))) != digest:
+            raise Stop('native copy changed while saving; inspect the retained versions')
+        state[key(binding)] = baseline(owner, previous, files=files, target=physical)
+        save(LOCAL / 'baselines.json', state)
+    return dict(result, saved=args.name)
+
+
+def adopt(args):
+    receipts = deployment_receipts()
+    guard_deployments(receipts)
+    portable_paths([args.name])
+    manifest, owners = registry()
+    state = load(LOCAL / 'baselines.json', {})
     if not args.instance or not args.target:
-        portable_paths([args.name])
-        matches = [b for b in recorded_copies(args.name, args.instance)
-                   if not args.target or b['agent'] == args.target]
+        matches = {key(b): b for b in recorded_copies(args.name, args.instance)}
+        for row in agent_adapters.configured(cfg()):
+            logical = {'agent': row['kind'], 'path': args.name}
+            binding = dict(logical, instance=row['id'])
+            ident = owners.get(key(logical))
+            if (ident and state.get(key(binding), {}).get('skill_id') == ident and
+                    (not args.instance or row['id'] == args.instance)):
+                matches[key(binding)] = binding
+        matches = [b for b in matches.values() if not args.target or b['agent'] == args.target]
         if not matches:
-            raise Stop('no recorded copy with this name; use the skill name printed by aak try or aak share')
+            raise Stop('no tried, shared or deployed copy with this name; use collect to review unmanaged changes')
         if len(matches) > 1:
             choices = [b['agent'] + ' (--instance ' + b['instance'] + ')' for b in matches]
             raise Stop('multiple copies; choose --from: ' + ', '.join(choices))
@@ -191,21 +308,26 @@ def adopt(args):
     binding, target = destination(args, args.name)
     path = receipt_path(binding)
     receipt = load(path)
-    if not receipt or str(target.resolve()) != receipt['target']:
-        raise Stop('no matching local trial at this Agent path')
+    owner = owners.get(key({'agent': args.target, 'path': args.name}))
+    previous = manifest['packages'].get(owner)
+    base = state.get(key(binding), {})
+    matching_receipt = receipt and receipt['target'] == str(target.resolve())
+    if (previous and base.get('skill_id') == owner and base.get('path') == previous['path'] and
+            (not matching_receipt or (receipt.get('skill_id') == owner and receipt.get('saved_hash') != base['sha256'])) and
+            deployment_matches(binding, target, base, receipts)):
+        return adopt_deployed(args, binding, target, owner, previous, base, state)
+    if not matching_receipt:
+        raise Stop('no verified copy at this Agent path; use collect to review unmanaged changes')
     original = receipt['initial_files']
     files = files_in(target, {name: item[1] for name, item in original.items()})
     digest = tree_hash(files)
+    check_save_digest(args, digest)
     if receipt['state'] == 'preparing' and digest != receipt['initial_hash']:
         raise Stop('interrupted installation; inspect the native copy before saving')
     current = fingerprints(files)
-    changed = sorted(name for name in original.keys() | current.keys() if original.get(name) != current.get(name))
+    changed = changed_files(original, current)
     if args.dry_run:
-        return {'skill': args.name, 'changed_since_install': changed}
-    manifest, owners = registry()
-    logical = {'agent': args.target, 'path': args.name}
-    owner = owners.get(key(logical))
-    previous = manifest['packages'].get(owner)
+        return {'skill': args.name, 'changed_since_install': changed, 'sha256': digest}
     if owner and owner != receipt.get('skill_id'):
         # A crash after acceptance can leave only the final receipt write pending.
         if previous['sha256'] != digest or previous['origin'] != receipt['origin']:
@@ -213,11 +335,7 @@ def adopt(args):
     if receipt.get('skill_id') and receipt['skill_id'] != owner:
         raise Stop('trial binding changed in the library; collect and reconcile')
     if previous:
-        decisions, _ = skill_sources.prior_decisions(receipt['origin'], args.name)
-        decisions = [d for d in load(ROOT / 'skills/decisions.json', {}).get('entries', [])
-                     if d.get('skill_id') == owner or d in decisions]
-        if decisions and decisions[-1].get('decision') in ('retired', 'reject'):
-            raise Stop('this skill was retired or rejected; review its catalog decision first')
+        check_decision(owner, previous)
         package(ROOT, previous)
         if previous['sha256'] not in (digest, receipt.get('saved_hash')):
             raise Stop('library changed since the last save; collect and reconcile the two versions')
@@ -226,9 +344,7 @@ def adopt(args):
     if external and (not license_name or current.get(license_name) != original.get(license_name)):
         raise Stop('saving a third-party skill requires its original upstream license')
     if not previous or previous['sha256'] != digest:
-        cid = uuid.uuid4().hex
-        folder = library_path(LOCAL / 'candidates' / cid)
-        item = {'id': cid, 'source': str(target), 'name': args.name, 'sha256': digest,
+        item = {'source': str(target), 'name': args.name, 'sha256': digest,
                 'file_modes': file_modes(files), 'bindings': [binding], 'origin': receipt['origin'],
                 'base': {key(binding): receipt.get('saved_hash')}, 'skill_id': owner, 'license_file': license_name}
         if external and not previous:
@@ -236,24 +352,7 @@ def adopt(args):
             if any(skill_sources.source_key(skill_sources.known_source(r)) == skill_sources.source_key(item['origin'])
                    for r in manifest['packages'].values()):
                 raise Stop('upstream skill already exists; reconcile its changes with the registered package')
-        with tempfile.TemporaryDirectory(dir=LOCAL) as tmp:
-            stage = Path(tmp) / 'candidate'
-            write_tree(stage / 'package', files)
-            agent_adapters.validate(args.target, stage / 'package')
-            scan(stage / 'package')
-            save(stage / 'candidate.json', item)
-            folder.parent.mkdir(exist_ok=True)
-            rename_new(stage, folder)
-        if item.get('candidate_type') == 'external':
-            skill_sources.evaluate(argparse.Namespace(candidate=cid, decision='adopt', reason='Explicit aak save',
-                use_case='Keep this native skill', agent='user', reviewed=True, reconsider=False))
-        if tree_hash(files_in(target, file_modes(files))) != digest:
-            raise Stop('native copy changed during capture; retry save')
-        result = accept(argparse.Namespace(candidate=cid, reviewed=True, name=args.name, kind=None, agent='user'))
-        owner = result['skill_id']
-        previous = registry()[0]['packages'][owner]
-        save(LOCAL / 'saved-versions' / owner / (digest + '.json'), {'candidate': cid})
-    state = load(LOCAL / 'baselines.json', {})
+        owner, previous, _ = accept_native(target, files, item)
     state[key(binding)] = baseline(owner, previous, files=files)
     save(LOCAL / 'baselines.json', state)
     save(path, dict(receipt, state='installed', skill_id=owner, saved_hash=digest))
