@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 import urllib.parse
 import urllib.request
 
@@ -13,6 +14,8 @@ import urllib.request
 ADAPTERS = {
     'codex': {'root': '.codex/skills', 'instructions': '.codex/AGENTS.md', 'command': 'codex',
               'docs': 'https://developers.openai.com/codex/skills/'},
+    'pi': {'root': '.pi/agent/skills', 'instructions': '.pi/agent/AGENTS.md', 'command': 'pi',
+           'docs': 'https://pi.dev/docs/skills'},
     'claude': {'root': '.claude/skills', 'instructions': '.claude/CLAUDE.md', 'command': 'claude',
                'docs': 'https://code.claude.com/docs/en/skills'},
     'hermes': {'root': '.hermes/skills', 'instructions': '.hermes/SOUL.md', 'command': 'hermes',
@@ -147,7 +150,9 @@ def manage(args):
     else:
         if args.kind not in ADAPTERS:
             raise Stop('unknown Agent kind')
-        row = dict(config['agents'].get(ident, {}), kind=args.kind, enabled=True)
+        previous = config['agents'].get(ident, {})
+        # A reclassified instance must not run the former adapter's commands.
+        row = dict(previous if previous.get('kind') == args.kind else {}, kind=args.kind, enabled=True)
         row.pop('on_request', None)
         row['skills_root'] = str(Path(args.skills_root or defaults(config['home'])[args.kind]).expanduser().absolute())
         row['instructions'] = str(Path(args.instructions).expanduser().absolute()) if args.instructions else str(
@@ -164,8 +169,13 @@ def manage(args):
             if value:
                 row[name] = str(Path(value).expanduser().absolute())
         config['agents'][ident] = row
-        config.setdefault('skill_roots', {})[args.kind] = row['skills_root']
-        config.setdefault('instructions', {})[args.kind] = row['instructions']
+        # Keep legacy defaults on the primary instance when adding or moving an alias.
+        for kind in {previous.get('kind'), args.kind} - {None}:
+            primary = config['agents'].get(kind)
+            if primary and primary['kind'] == kind:
+                config.setdefault('skill_roots', {})[kind] = primary['skills_root']
+                if primary.get('instructions'):
+                    config.setdefault('instructions', {})[kind] = primary['instructions']
     save(LOCAL / 'config.json', config)
     return {'agent': ident, 'configuration': config['agents'][ident], 'native_files_changed': False}
 
@@ -196,6 +206,44 @@ def command(config, kind, suffix=(), instance=None):
     return [executable, *argv[1:], *suffix]
 
 
+def pi_skills(config, row):
+    """Ask Pi for user skills without loading extensions or a project context."""
+    from .assetlib import Stop
+    argv = command(config, 'pi', ('--mode', 'rpc', '--no-session', '--no-extensions',
+                                  '--no-context-files', '--no-tools'), row['id'])
+    env = dict(os.environ, PI_CODING_AGENT_DIR=str(Path(row['skills_root']).parent))
+    request = {'id': 'aak', 'type': 'get_commands'}
+    with tempfile.TemporaryDirectory() as cwd:
+        process = subprocess.run(argv, input=json.dumps(request) + '\n', capture_output=True,
+                                 text=True, encoding='utf-8', timeout=30, env=env, cwd=cwd)
+    if process.returncode:
+        raise Stop('Pi RPC catalog command failed')
+    for line in process.stdout.splitlines():
+        if not line.strip():
+            continue
+        frame = json.loads(line)
+        if not isinstance(frame, dict) or frame.get('type') != 'response' or frame.get('id') != request['id']:
+            continue
+        data = frame.get('data')
+        if (frame.get('command') != 'get_commands' or frame.get('success') is not True
+                or not isinstance(data, dict) or not isinstance(data.get('commands'), list)):
+            raise Stop('Pi RPC get_commands failed or returned an invalid catalog')
+        skills = []
+        for item in data['commands']:
+            if not isinstance(item, dict):
+                raise Stop('invalid Pi command entry')
+            if item.get('source') != 'skill':
+                continue
+            info = item.get('sourceInfo')
+            path = info.get('path') if isinstance(info, dict) else None
+            name = item.get('name')
+            if not isinstance(name, str) or not name.startswith('skill:') or not path:
+                raise Stop('Pi skill command lacks a name or source path')
+            skills.append({'name': name.removeprefix('skill:'), 'path': path})
+        return skills
+    raise Stop('Pi RPC did not return the requested catalog')
+
+
 def json_catalog(config, kind, instance=None):
     """A catalog probe must be a non-model native operation, never a user prompt."""
     from .assetlib import ROOT, Stop
@@ -206,6 +254,8 @@ def json_catalog(config, kind, instance=None):
     override = row.get('probe_command')
     environment = None
     method = 'native JSON skill catalog'
+    if kind == 'pi' and not override:
+        return catalog_result(kind, pi_skills(config, row), 'Pi RPC get_commands')
     if override:
         argv = override
     elif kind == 'opencode':
@@ -232,7 +282,11 @@ def json_catalog(config, kind, instance=None):
                              env=environment)
     if process.returncode:
         raise Stop(kind + ' catalog command failed; no model turn or fallback was started')
-    value = json.loads(process.stdout)
+    return catalog_result(kind, json.loads(process.stdout), method)
+
+
+def catalog_result(kind, value, method):
+    from .assetlib import Stop
     parse_errors = 0
     if isinstance(value, dict):
         if value.get('complete') is False:

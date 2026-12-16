@@ -74,6 +74,8 @@ aak sync --agent codex --message "Initialize home repo" --local-only
 
 `try` 和 `share` 会直接写入选定客户端。`save` 通过可恢复事务更新库内资产。三者均无 Git 提交。分享给其他客户端前先用 `aak agent list` 核对目标，按需显式启用或登记本机实例。
 
+Pi 实例用 `aak agent add --kind pi --reviewed` 登记。技能目录为 `~/.pi/agent/skills`，全局指令为 `~/.pi/agent/AGENTS.md`。用 `aak doctor --native --target pi` 核对 Pi RPC 技能目录，无需发起模型请求。
+
 Antigravity 实例用 `aak agent add --kind antigravity --reviewed` 登记。默认技能目录为 `~/.gemini/config/skills`。在应用的 **Customizations → Installed** 核对原生发现。 [官方发现说明](https://antigravity.google/docs/customization-discovery/)
 
 ## 维护 Home Repo

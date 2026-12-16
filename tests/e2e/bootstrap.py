@@ -51,7 +51,7 @@ def main():
             environment.update(HOME=tmp, USERPROFILE=tmp)
             environment.pop('AGENT_ASSET_KIT_ROOT', None)
             library, home = base / 'asset library 示例', base / 'synthetic-home'
-            check('CLI version is available outside a library', run(entry + ['--version'], base).strip() == '1.0.0')
+            check('CLI version is available outside a library', run(entry + ['--version'], base).strip() == '1.1.0')
             check('CLI help includes init and explicit root', 'init' in run(entry + ['--help'], base) and '--root' in run(entry + ['--help'], base))
             check('guide works before setup and matches the packaged guide source',
                   run(entry + ['guide'], base) == (ROOT / 'src/agent_asset_kit/resources/agent-guide.md').read_text(encoding='utf-8')

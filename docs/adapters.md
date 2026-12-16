@@ -7,6 +7,7 @@
 | 类型 | 默认技能目录 | 指令入口 | 内置发现方式 |
 | --- | --- | --- | --- |
 | Codex | .codex/skills | .codex/AGENTS.md | app-server 的 skills/list |
+| Pi | .pi/agent/skills | .pi/agent/AGENTS.md | RPC get_commands 的 skill 命令与来源路径 |
 | Claude Code | .claude/skills | .claude/CLAUDE.md | SDK initialize 目录 |
 | Hermes | .hermes/skills | .hermes/SOUL.md | 所选 runtime 的原生技能目录 |
 | OpenCode | .config/opencode/skills | .config/opencode/AGENTS.md | debug skill；可登记版本对应的只读探针 |
@@ -38,6 +39,12 @@ aak doctor --native --target codex --instance codex-work
 本机实例名如 `codex-work` 保存在 `.local/config.json`。共享技能绑定仍使用 `codex` 这一类型，同类型的已启用实例都会参与目标展开；用支持的 `--instance` 参数缩小范围。`--agent codex` 仅记录维护者身份，不能代替 `--instance`。
 
 确认实例后再运行 `attach` 预览；它会考虑所有启用的指令目标，`attach --apply` 才写入。新增或切换配置后，重新预览分发计划。
+
+## Pi
+
+用 `aak agent add --kind pi --reviewed` 登记已有客户端。若旧实例借用其他类型，先核对 `aak agent list` 和现有技能副本。使用同一实例名改为 Pi 会清除旧类型的命令和探针覆盖项，按需重新指定。各技能需有独立的 `pi` 绑定，登记实例不会复制其他客户端的绑定。
+
+`aak doctor --native --target pi` 用技能目录的父目录设置子进程的 `PI_CODING_AGENT_DIR`，在临时目录运行 Pi RPC，禁用会话保存、扩展、上下文文件和工具。仅请求 `get_commands`，按返回的技能文件路径匹配。共享目录中的同名技能不能证明目标副本已加载。若关闭了 Pi 的 `enableSkillCommands`，命令目录可能缺少这些技能。见 [Pi 技能说明](https://pi.dev/docs/skills)。
 
 ## Hermes
 

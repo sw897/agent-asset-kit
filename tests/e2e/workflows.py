@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Portable CLI E2E: six adapters, two Git clones, intake/trials/backflow.
+"""Portable CLI E2E: seven adapters, two Git clones, intake/trials/backflow.
 
 All homes, repositories, evidence and native protocols are synthetic. No account,
 native model turn, real Agent configuration or external service is used.
@@ -22,8 +22,8 @@ from fixture_cleanup import cleanup_workdir
 
 ROOT = Path(__file__).resolve().parents[2]
 SEED = ROOT / 'src/agent_asset_kit/resources/library'
-KINDS = ('codex', 'claude', 'hermes', 'opencode', 'zcode', 'deepseekharness')
-B_KINDS = ('codex', 'opencode', 'zcode', 'deepseekharness')
+KINDS = ('codex', 'claude', 'hermes', 'opencode', 'zcode', 'deepseekharness', 'pi')
+B_KINDS = ('codex', 'opencode', 'zcode', 'deepseekharness', 'pi')
 
 
 def main():
@@ -39,7 +39,7 @@ def main():
     home_a, home_b = work / 'Mac home 示例', work / 'Windows home 示例'
     commands, assertions = [], []
     report = {'status': 'FAIL', 'environment': platform.platform(), 'python': sys.version,
-              'scope': 'synthetic six-Agent protocols and two real Git clones; no native model/provider',
+              'scope': 'synthetic seven-Agent protocols and two real Git clones; no native model/provider',
               'workdir': str(work), 'scanner_sha256': hashlib.sha256(scanner.read_bytes()).hexdigest()}
 
     def execute(argv, cwd=a, expected=0):
@@ -216,6 +216,17 @@ def main():
         execute(['git', 'remote', 'add', 'origin', str(origin)])
         execute(['git', 'clone', str(origin), str(b)], work)
         configure(b, home_b, B_KINDS)
+        cli('agent', 'add', '--kind', 'codex', '--name', 'pi',
+            '--skills-root', home_b / '.pi/agent/skills', '--instructions', home_b / '.pi/agent/AGENTS.md',
+            '--probe-command-json',
+            '["obsolete-probe"]', '--command-json', '["old-cli"]', '--reviewed', cwd=b)
+        migrated = cli('agent', 'add', '--kind', 'pi', '--reviewed', cwd=b)['configuration']
+        check('reclassified Pi instance does not inherit stale commands',
+              migrated['kind'] == 'pi' and 'command' not in migrated and 'probe_command' not in migrated)
+        migrated_config = read(b / '.local/config.json')
+        check('Pi migration preserves the separate Codex default paths',
+              Path(migrated_config['skill_roots']['codex']) == home_b.resolve() / '.codex/skills' and
+              Path(migrated_config['instructions']['codex']) == home_b.resolve() / '.codex/AGENTS.md')
         apply_deploy(b)
         check('second computer uses one shared library with its different Agent combination',
               all(native(b, kind).is_dir() for kind in B_KINDS) and
@@ -228,6 +239,18 @@ def main():
 from pathlib import Path
 p=argparse.ArgumentParser();p.add_argument('--kind');p.add_argument('--root');a,rest=p.parse_known_args()
 rows=[{'name':'workflow-demo','path':str(Path(a.root)/'workflow-demo/SKILL.md'),'visible':True}]
+if a.kind in ('pi','pi-error'):
+ import os
+ assert rest==['--mode','rpc','--no-session','--no-extensions','--no-context-files','--no-tools']
+ assert Path(os.environ['PI_CODING_AGENT_DIR'])==Path(a.root).parent
+ request,=map(json.loads,sys.stdin)
+ assert request['type']=='get_commands'
+ print(json.dumps({'type':'event'}))
+ commands=[{'source':'extension','name':'not-a-skill'},
+           {'source':'skill','name':'skill:workflow-demo','sourceInfo':{'path':rows[0]['path']}}]
+ print(json.dumps({'type':'response','id':request['id'],'command':'get_commands',
+                   'success':a.kind=='pi','data':{'commands':commands}}))
+ sys.exit(0)
 if a.kind in ('opencode','zcode','deepseekharness','opencode-v2','deepseek-incomplete'):
  expected={'opencode':['debug','skill'],'zcode':['skills','list','--json'],
            'deepseekharness':['catalog'],'deepseek-incomplete':['catalog'],
@@ -268,6 +291,19 @@ for line in sys.stdin:
                   all(value['model_turns_sent'] == 0 for value in doctor['native_discovery'].values()))
 
         config_path = b / '.local/config.json'; original = read(config_path)
+        pi = doctor['native_discovery']['pi']
+        check('Pi only reports skills from the requested RPC command and uses its own default home',
+              len(pi['skills']) == 1 and pi['skills'][0]['name'] == 'workflow-demo' and
+              Path(pi['skills'][0]['path']) == home_b.resolve() / '.pi/agent/skills/workflow-demo/SKILL.md' and
+              Path(original['agents']['pi']['instructions']) == home_b.resolve() / '.pi/agent/AGENTS.md')
+        changed = read(config_path); row = changed['agents']['pi']
+        row['command'] = [sys.executable, str(probe), '--kind', 'pi-error', '--root', row['skills_root']]
+        write(config_path, json.dumps(changed))
+        failed = cli('doctor', '--native', '--target', 'pi', cwd=b, expected=2)
+        check('Pi refuses unsuccessful responses even if they include matching commands',
+              failed['native_discovery']['pi']['status'] == 'UNVERIFIED' and
+              failed['copies'][0]['discovery'] == 'UNVERIFIED')
+        write(config_path, json.dumps(original))
         changed = read(config_path); row = changed['agents']['opencode']
         row['probe_command'] = [sys.executable, str(probe), '--kind', 'opencode-v2', '--root',
                                 row['skills_root'], 'api', 'GET', '/api/skill', '--standalone']
