@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import traceback
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -51,7 +52,9 @@ def main():
             environment.update(HOME=tmp, USERPROFILE=tmp)
             environment.pop('AGENT_ASSET_KIT_ROOT', None)
             library, home = base / 'asset library 示例', base / 'synthetic-home'
-            check('CLI version is available outside a library', run(entry + ['--version'], base).strip() == '1.1.0')
+            version = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))['project']['version']
+            check('CLI version matches project metadata outside a library',
+                  run(entry + ['--version'], base).strip() == version)
             check('CLI help includes init and explicit root', 'init' in run(entry + ['--help'], base) and '--root' in run(entry + ['--help'], base))
             check('guide works before setup and matches the packaged guide source',
                   run(entry + ['guide'], base) == (ROOT / 'src/agent_asset_kit/resources/agent-guide.md').read_text(encoding='utf-8')
