@@ -28,7 +28,7 @@
 | `agent add --kind codex ... --reviewed` | 新增或更新本机实例、路径与探针；不写原生技能或指令 |
 | `agent enable/disable --name INSTANCE --reviewed` | 修改本机启用状态，不删除客户端副本 |
 | `agent bundled --instance INSTANCE` | 查看所选 Hermes 实例的内置技能目录名 |
-| `attach` / `attach --apply` | 预览 / 备份并写入客户端全局指令中的库入口 |
+| `attach` / `attach --apply` | 预览 / 备份并写入客户端全局指令中的库入口。启用 Antigravity 时也会给[已有的 T3 Code provider](adapters.md#antigravity) 补充 `rules.json` 引用 |
 | `status [--changes] [--skill-id SKILL_ID]` | 只读查看库路径、配置、Git 状态和待处理入库收据。`--changes` 或 `--skill-id` 额外报告未登记的包改动、已登记副本漂移和待处理部署收据 |
 | `catalog` | 查看已登记的包清单；技能 ID 来自 `packages` 的键 |
 

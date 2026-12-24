@@ -35,6 +35,8 @@ aak attach
 
 `attach` 会预览写入客户端全局指令的个人库入口。检查目标文件后，用 `aak attach --apply` 写入。后续会话就可以通过入口找到 Home Repo，当前会话需重新读取。
 
+启用 Antigravity 时，同时核对客户端用户目录下已有的 `.t3/userdata/providers/antigravity/<provider>/config/rules.json`。AAK 会补充对已登记全局指令文件的引用，保留原有条目。若之后才在 T3 Code 中启用 Antigravity，重新预览并应用，再开新会话核验。
+
 确认 Git 已配置作者后，创建首次本地提交：
 
 ```sh

@@ -22,6 +22,7 @@
 | Gitleaks 缺失或不能执行 | 先核对 `gitleaks version`；若本机配置已登记旧绝对路径，更新 `gitleaks` 字段，或设为 `null` 以重新从 PATH 查找 |
 | 来源包含多个技能 | 按返回的目录使用 `try --skill`，或对 `fetch` 使用 `--path`；本地目录应直接指向含 `SKILL.md` 的包，不加 `--skill` |
 | 目标被禁用或有多个实例 | 用 `aak agent list` 核对；需要时显式启用，或在操作中增加 `--instance`。`attach` 应在实例配置确定后预览 |
+| 新开的 T3 Antigravity 会话缺少全局规则 | 核对启用的实例和客户端用户目录，确认 T3 已创建 [provider 配置目录](adapters.md#antigravity)。重跑 `aak attach`，检查已有引用、排除条件和报错，再按预览应用 |
 | `save` 没有找到收据 | 使用 `try` / `share` 输出的安装目录名；未由这两条命令登记的原生技能走 `collect`、审阅、`accept` |
 | `save` 有多个副本可选 | 增加 `--from codex`，同类型多实例时再增加 `--instance`；先用 `--dry-run` 核对修改 |
 | `SKILL.md` 无法发现 | 检查首行 frontmatter、非空 `name` 和 `description`，再用对应客户端的 `doctor --native` 验证；AAK 的字段检查不是完整 YAML 解析器 |

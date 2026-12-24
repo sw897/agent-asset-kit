@@ -49,6 +49,8 @@ aak attach --apply
 
 新会话可以通过入口找到 Home Repo，当前会话需重新读取。
 
+启用 Antigravity 后，`attach` 也会检查本机已有的 [T3 Code 配置](docs/adapters.md#antigravity)，为缺少引用的 provider 预览 `rules.json` 改动。应用后，新建 T3 会话即可使用同一份全局指令。
+
 确认 Git 已配置作者后，创建首次本地提交：
 
 ```sh

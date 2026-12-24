@@ -25,6 +25,7 @@ from .assetlib import (ROOT, PRIMARY, LOCAL, Stop, atomic, cfg, collect, deploy,
 from . import maintenance
 from . import skill_audit
 from . import agent_adapters
+from . import t3_rules
 from . import skill_sources
 from . import skill_trials
 from . import skill_merge
@@ -471,8 +472,11 @@ def attach(args):
         if not path.is_relative_to(PRIMARY / 'agents') or path.suffix != '.md':
             raise Stop('instruction templates must be Markdown files under agents/')
         templates[marker] = path.read_text(encoding='utf-8').strip()
+    config = cfg()
+    home = Path(config['home'])
+    endpoints = agent_adapters.configured(config)
     changes = []
-    for endpoint in agent_adapters.configured(cfg()):
+    for endpoint in endpoints:
         instruction = endpoint.get('instructions')
         if not instruction:
             continue
@@ -519,27 +523,38 @@ def attach(args):
                 continue
             changes.append({'agent': endpoint['kind'], 'path': str(path), 'before_sha256': sha(old.encode()),
                             'content': new, 'existed': path.exists()})
+    for change in t3_rules.changes(home, endpoints):
+        if any(Path(row['path']).resolve() == Path(change['path']) for row in changes):
+            raise Stop('T3 rules manifest conflicts with an instruction path')
+        changes.append(change)
     if not args.apply:
         return {'applied': False, 'changes': changes}
-    # Verify every destination before changing any file.
-    for change in changes:
+
+    def verify(change):
         path = Path(change['path'])
-        if path.is_symlink() or path.exists() != change['existed']:
-            raise Stop('native instructions changed after preview')
-        data = path.read_bytes() if path.exists() else b''
-        if sha(data) != change['before_sha256']:
-            raise Stop('native instructions changed during attachment')
-    receipts = []
-    for change in changes:
-        path = Path(change['path'])
-        if (path.is_symlink() or path.exists() != change['existed'] or
+        if change.get('kind') == 't3-rules':
+            t3_rules.check_path(home, path)
+            if not path.parent.is_dir():
+                raise Stop('T3 provider configuration disappeared during attachment')
+        if (link_like(path) or path.exists() != change['existed'] or
                 sha(path.read_bytes() if path.exists() else b'') != change['before_sha256']):
             raise Stop('native instructions changed during attachment; prior backups retained')
+        return path
+
+    # Verify every destination before changing any file, then again before each write.
+    for change in changes:
+        verify(change)
+    receipts = []
+    for change in changes:
+        path = verify(change)
         backup = LOCAL / 'instruction-backups' / uuid.uuid4().hex / path.name
         if path.exists():
             backup.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, backup)
-        atomic(path, change['content'].encode(), 0o644)
+        mode = 0o644
+        if change.get('kind') == 't3-rules':
+            mode = path.stat().st_mode & 0o777 if change['existed'] else 0o600
+        atomic(path, change['content'].encode(), mode)
         receipts.append({'agent': change['agent'], 'path': str(path),
                          'backup': str(backup) if change['existed'] else None,
                          'before_sha256': change['before_sha256'], 'after_sha256': sha(path.read_bytes())})

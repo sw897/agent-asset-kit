@@ -19,6 +19,8 @@ import tempfile
 import time
 import traceback
 
+from t3_attach import check_t3_attach
+
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -203,6 +205,8 @@ def main():
                   capture['candidates'][0]['skill_id'] == saved['skill_id'] and
                   capture['candidates'][0]['bindings'][0]['agent'] == 'antigravity' and
                   codex_entry.read_bytes() == original)
+
+            check_t3_attach(cli, check, base)
 
             other_home = base / 'other user'
             ordinary = other_home / 'agent-home'

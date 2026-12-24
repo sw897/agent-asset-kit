@@ -60,6 +60,14 @@ aak doctor --native --target codex --instance codex-work
 
 使用 App 的 **Customizations → Installed** 核对原生目录。配置了 `--probe-command-json` 的实例可用 `doctor --native --target antigravity` 查询已审阅的原生目录探针。没有探针时，`audit --target antigravity` 仍会核对副本。 [官方发现说明](https://antigravity.google/docs/customization-discovery/)
 
+### T3 Code 全局规则
+
+T3 为 Antigravity ACP 使用独立配置。启用 Antigravity 后，`aak attach` 在本机配置的客户端用户目录（`configure --home`）下检查已有的 `.t3/userdata/providers/antigravity/<provider>/config/`。只处理这一层已有目录，不创建 provider，不读取认证、会话或 MCP 配置。非默认 T3 数据目录不在这一发现范围内。
+
+`attach --apply` 在每份 `rules.json` 的 `entries` 中补充一个 `{"path": "..."}`，路径取已启用的主实例 `antigravity` 的全局指令文件，默认是 `~/.gemini/config/AGENTS.md`。只有别名实例时，必须能确定唯一的指令文件。规则正文仍由 AAK 在原文件中维护。已有等效路径或直接包含该文件的目录条目时跳过，保留原有条目、过滤条件和其他字段。AAK 不删除旧引用，也不展开 `inherits` 指向的外部清单。
+
+即使指令正文没有变化，新增 provider 后也可重新运行 `attach` 检查缺失的引用。先核对预览，再用 `--apply` 写入。已有文件的备份见收据中的 `backup`。遇到损坏的 JSON、无效条目或链接重定向时，先核对报错路径。应用后新开 T3 Antigravity 会话，确认 `<user_rules>` 中全局文件和项目规则的来源与出现次数。
+
 ## 验证边界
 
 内置探针按目录模式设计，不发送用户问题、不创建模型回合；它们仍会启动客户端或其 runtime。自定义 `command`、`probe_command` 和解释器是用户显式信任的本机程序；需要独立确认其行为，工具无法保证任意程序没有副作用。
