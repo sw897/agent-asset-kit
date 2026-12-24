@@ -8,7 +8,7 @@ Each Agent uses a complete independent skill copy. Reviewed edits can be saved b
 
 This library was created by `aak init`, which defaults to `~/agent-home` and initializes Git on main. With `--agents codex`, it also selects the local Agent. If local setup is incomplete, run `aak configure --agents codex`. Gitleaks is found on PATH. Preview the Agent instruction entry with `aak attach`, then write it with `aak attach --apply`.
 
-With Antigravity enabled, review the proposed T3 Code provider `rules.json` entries as well. They reference the same global instructions. Repeat the preview and apply steps when adding a provider.
+Host integrations are off by default. To share Antigravity instructions with T3 Code, follow `aak guide` to enable the host and provider in `.local/config.json`. Preview the proposed `rules.json` entries before applying them.
 
 The default library is available from any project directory. For a custom location, run commands inside this library or select it with `aak --root /path/to/library COMMAND`. An explicit root or AGENT_ASSET_KIT_ROOT takes precedence over the enclosing library, then the default location.
 

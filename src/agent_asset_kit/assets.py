@@ -25,7 +25,7 @@ from .assetlib import (ROOT, PRIMARY, LOCAL, Stop, atomic, cfg, collect, deploy,
 from . import maintenance
 from . import skill_audit
 from . import agent_adapters
-from . import t3_rules
+from . import host_adapters
 from . import skill_sources
 from . import skill_trials
 from . import skill_merge
@@ -473,7 +473,6 @@ def attach(args):
             raise Stop('instruction templates must be Markdown files under agents/')
         templates[marker] = path.read_text(encoding='utf-8').strip()
     config = cfg()
-    home = Path(config['home'])
     endpoints = agent_adapters.configured(config)
     changes = []
     for endpoint in endpoints:
@@ -523,19 +522,17 @@ def attach(args):
                 continue
             changes.append({'agent': endpoint['kind'], 'path': str(path), 'before_sha256': sha(old.encode()),
                             'content': new, 'existed': path.exists()})
-    for change in t3_rules.changes(home, endpoints):
+    for change in host_adapters.changes(config, endpoints):
         if any(Path(row['path']).resolve() == Path(change['path']) for row in changes):
-            raise Stop('T3 rules manifest conflicts with an instruction path')
+            raise Stop('host configuration conflicts with another attachment path')
         changes.append(change)
     if not args.apply:
         return {'applied': False, 'changes': changes}
 
     def verify(change):
         path = Path(change['path'])
-        if change.get('kind') == 't3-rules':
-            t3_rules.check_path(home, path)
-            if not path.parent.is_dir():
-                raise Stop('T3 provider configuration disappeared during attachment')
+        if 'host' in change:
+            host_adapters.verify(change)
         if (link_like(path) or path.exists() != change['existed'] or
                 sha(path.read_bytes() if path.exists() else b'') != change['before_sha256']):
             raise Stop('native instructions changed during attachment; prior backups retained')
@@ -552,10 +549,11 @@ def attach(args):
             backup.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, backup)
         mode = 0o644
-        if change.get('kind') == 't3-rules':
+        if 'host' in change:
             mode = path.stat().st_mode & 0o777 if change['existed'] else 0o600
         atomic(path, change['content'].encode(), mode)
-        receipts.append({'agent': change['agent'], 'path': str(path),
+        receipt = {key: change[key] for key in ('agent', 'host', 'path') if key in change}
+        receipts.append({**receipt,
                          'backup': str(backup) if change['existed'] else None,
                          'before_sha256': change['before_sha256'], 'after_sha256': sha(path.read_bytes())})
     result = {'applied': True, 'changes': receipts}

@@ -147,7 +147,7 @@ aak evaluate CANDIDATE_ID --decision trial --reason "Reviewed complete package" 
 
 `configure` 不覆盖已有配置，显式选定的 `--agents` 名单之外的目标保持停用。新设备未配置时，首次 `try` / `share` 可准备本机配置；显式禁用的目标不会被快捷命令重新启用。后续管理见[客户端适配](adapters.md)。
 
-`attach` 预览向启用客户端添加资产库入口，`attach --apply` 备份并保留非受管内容。资产库可用 `agents/instruction-blocks.json` 指定受管标记与库内 Markdown 模板，例如 `{"TEAM_RULES":"agents/team.md"}`。模板支持 `{{aak}}`、`{{root}}`、`{{local}}`、`{{skills_root}}`、`{{agent}}`。运行前检查预览中的确切文件。
+`attach` 预览向启用客户端添加资产库入口，`attach --apply` 备份并保留非受管内容。资产库可用 `agents/instruction-blocks.json` 指定受管标记与库内 Markdown 模板，例如 `{"TEAM_RULES":"agents/team.md"}`。模板支持 `{{aak}}`、`{{root}}`、`{{local}}`、`{{skills_root}}`、`{{agent}}`。[宿主集成](adapters.md#可选宿主集成)默认关闭。启用后，宿主改动在预览和收据中同时标明 `host` 和 `agent`。运行前检查预览中的确切文件。
 
 `audit` 核对包、引用、依赖声明和副本，可能运行已登记的包内 Python 解释器读取安装元数据；`doctor --native` 进一步启动真实客户端的技能目录探针。只使用已审阅的本机程序。服务可用性、模型采用和业务任务效果需要在目标环境核验。
 

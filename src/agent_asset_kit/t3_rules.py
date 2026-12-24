@@ -1,4 +1,4 @@
-"""Discover T3's per-provider Antigravity rule manifests under the configured client home."""
+"""Discover T3's per-provider Antigravity rule manifests for the selected T3 data directory."""
 
 import json
 from pathlib import Path
@@ -6,10 +6,8 @@ from pathlib import Path
 from .assetlib import Stop, link_like, sha
 
 
-def check_path(home, path):
-    current = home
-    for part in path.relative_to(home).parts:
-        current /= part
+def check_path(path):
+    for current in [*reversed(path.parents), path]:
         if link_like(current):
             raise Stop(f'T3 Antigravity path traverses a link: {current}')
 
@@ -56,34 +54,34 @@ def _merge(path, home, source):
         content = json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + '\n'
     except (ValueError, RuntimeError) as error:
         raise Stop(f'cannot merge {path}: {error}') from None
-    return {'agent': 'antigravity', 'path': str(path), 'before_sha256': sha(original),
+    return {'path': str(path), 'before_sha256': sha(original),
             'content': content, 'existed': existed, 'kind': 't3-rules'}
 
 
-def changes(home, endpoints):
-    targets = {endpoint['id']: Path(endpoint['instructions']).resolve() for endpoint in endpoints
-               if endpoint['kind'] == 'antigravity' and endpoint.get('instructions')}
-    if not targets:
-        return
-    root = home / '.t3/userdata/providers/antigravity'
-    check_path(home, root)
+def changes(home, host, endpoints):
+    base = host.get('base_dir', str(home / '.t3'))
+    if not isinstance(base, str) or not Path(base).is_absolute() or '..' in Path(base).parts:
+        raise Stop('hosts.t3-code.base_dir must be an absolute T3 data directory without ..')
+    root = Path(base) / 'userdata/providers/antigravity'
+    check_path(root)
     if not root.is_dir():
         return
+    targets = {endpoint['id']: Path(endpoint['instructions']).resolve() for endpoint in endpoints}
     source = targets.get('antigravity')
     if source is None and len(set(targets.values())) == 1:
         source = next(iter(targets.values()))
     for provider in sorted(root.iterdir()):
         if provider.name.startswith('.'):
             continue
-        check_path(home, provider)
+        check_path(provider)
         if not provider.is_dir():
             continue
         folder = provider / 'config'
-        check_path(home, folder)
+        check_path(folder)
         if not folder.is_dir():
             continue
         path = folder / 'rules.json'
-        check_path(home, path)
+        check_path(path)
         if source in (folder / 'AGENTS.md', folder / 'GEMINI.md'):
             continue
         if path.exists() and not path.is_file():

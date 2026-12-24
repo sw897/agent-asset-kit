@@ -60,9 +60,28 @@ aak doctor --native --target codex --instance codex-work
 
 使用 App 的 **Customizations → Installed** 核对原生目录。配置了 `--probe-command-json` 的实例可用 `doctor --native --target antigravity` 查询已审阅的原生目录探针。没有探针时，`audit --target antigravity` 仍会核对副本。 [官方发现说明](https://antigravity.google/docs/customization-discovery/)
 
+## 可选宿主集成
+
+`attach` 默认只处理已启用的 Agent。宿主集成按设备选择，只补充宿主所需的指令入口，不改变技能分发范围。旧配置没有 `hosts` 时也保持关闭。停用后停止管理，保留已有引用。
+
 ### T3 Code 全局规则
 
-T3 为 Antigravity ACP 使用独立配置。启用 Antigravity 后，`aak attach` 在本机配置的客户端用户目录（`configure --home`）下检查已有的 `.t3/userdata/providers/antigravity/<provider>/config/`。只处理这一层已有目录，不创建 provider，不读取认证、会话或 MCP 配置。非默认 T3 数据目录不在这一发现范围内。
+T3 为 Antigravity ACP 使用独立配置。用 `aak agent list` 确认已启用 Antigravity，再将以下字段合入主库的 `.local/config.json`，保留已有设置。
+
+```json
+{
+  "hosts": {
+    "t3-code": {
+      "enabled": true,
+      "providers": {
+        "antigravity": { "enabled": true }
+      }
+    }
+  }
+}
+```
+
+两个 `enabled` 都必须是布尔值 `true`。目前只支持这一组合。启用后，`aak attach` 在客户端用户目录（`configure --home`）下检查已有的 `.t3/userdata/providers/antigravity/<provider>/config/`。若 T3 使用自定义数据目录，可在 `hosts.t3-code` 下设置 `base_dir`，填写 T3 的 `--base-dir` 绝对路径（`userdata` 的父目录），替代默认的 `.t3`。AAK 不创建 provider，不读取认证、会话或 MCP 配置。
 
 `attach --apply` 在每份 `rules.json` 的 `entries` 中补充一个 `{"path": "..."}`，路径取已启用的主实例 `antigravity` 的全局指令文件，默认是 `~/.gemini/config/AGENTS.md`。只有别名实例时，必须能确定唯一的指令文件。规则正文仍由 AAK 在原文件中维护。已有等效路径或直接包含该文件的目录条目时跳过，保留原有条目、过滤条件和其他字段。AAK 不删除旧引用，也不展开 `inherits` 指向的外部清单。
 
