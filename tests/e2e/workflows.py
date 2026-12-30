@@ -323,6 +323,41 @@ for line in sys.stdin:
               doctor['native_discovery']['deepseekharness']['model_turns_sent'] == 0 and
               all(row['discovery'] == 'UNVERIFIED' for row in doctor['copies']))
         write(config_path, json.dumps(original))
+        node = shutil.which('node')
+        if node:
+            runtime = work / 'synthetic-dsh-runtime'
+            module_dir = runtime / 'node_modules/@deepseek-ai/dsh-skill-filesystem'
+            write(module_dir / 'package.json', '{"type": "module"}\n')
+            write(module_dir / 'lib/index.js', """import fs from 'node:fs';
+import path from 'node:path';
+export class FileSystemSkillProvider {
+  constructor(ctx, control, config) {
+    if (typeof ctx.inject !== 'function') throw new Error('ctx.inject is not a function');
+    if (config.watch !== false) throw new Error('native probe must disable watching');
+    this.home = path.resolve(config.dshHome);
+  }
+  async list(options) {
+    if (!options.cwd) throw new Error('native probe must provide cwd');
+    const file = path.join(this.home, 'skills', 'workflow-demo', 'SKILL.md');
+    if (!fs.existsSync(file)) throw new Error('missing fixture skill');
+    return [{name: 'workflow-demo', locator: {path: file}, source: 'user-dsh', invocation: {}}];
+  }
+  async dispose() {}
+}
+""")
+            changed = read(config_path); row = changed['agents']['deepseekharness']
+            row.pop('probe_command', None)
+            row['interpreter'] = node
+            row['runtime'] = str(runtime)
+            write(config_path, json.dumps(changed))
+            doctor = cli('doctor', '--native', '--target', 'deepseekharness', cwd=b)
+            discovered = doctor['native_discovery']['deepseekharness']
+            check('DeepSeek Harness probe supports providers that inject execution hosts',
+                  discovered['status'] == 'PASS' and discovered['model_turns_sent'] == 0 and
+                  [skill['name'] for skill in discovered['skills']] == ['workflow-demo'] and
+                  all(row['discovery'] == 'VISIBLE' for row in doctor['copies']
+                      if row['target'] == 'deepseekharness'))
+            write(config_path, json.dumps(original))
 
         # Platform selectors must skip inapplicable modes without hiding missing local requirements.
         manifest_path = b / 'skills/manifest.json'; manifest_text = manifest_path.read_text(encoding='utf-8')

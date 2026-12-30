@@ -52,7 +52,7 @@ aak doctor --native --target codex --instance codex-work
 
 ## DeepSeek Harness
 
-此适配需要用户提供并审阅本机安装包的 runtime 与 interpreter。工具使用随包附带的 Node 脚本调用 FileSystemSkillProvider.list，传入所选资产库 cwd 和原生 home，不发送用户问题。不从远端下载安装包，也不将本机安装路径写入共享包。
+此适配需要用户提供并审阅本机安装包的 runtime 与 interpreter。工具使用随包附带的 Node 脚本调用 FileSystemSkillProvider.list，传入所选资产库 cwd 和原生 home，不发送用户问题。探针提供本地目录发现所需的只读上下文，不加载 profile、执行宿主或模型；已核对 DeepSeek Harness 0.4.0-rc.2 的 provider 构造接口。不从远端下载安装包，也不将本机安装路径写入共享包。
 
 ## Antigravity
 

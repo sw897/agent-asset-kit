@@ -20,7 +20,13 @@ if (typeof FileSystemSkillProvider !== 'function') throw new Error('Native skill
 
 const controller = new AbortController();
 let warnings = 0;
-const context = {get: () => undefined, logger: {warn() { warnings += 1; }}};
+const context = {
+  get: () => undefined,
+  // DeepSeek Harness 0.4 asks the Cordis context to inject execution hosts.
+  // Local discovery does not load that service; older providers ignore the extra member.
+  inject() {},
+  logger: {warn() { warnings += 1; }},
+};
 const provider = new FileSystemSkillProvider(context, {
   signal: controller.signal,
   invalidate() {},
